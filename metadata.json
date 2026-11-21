@@ -1,0 +1,11 @@
+{
+  "name": "Sonora MP3",
+  "description": "Captura música de Spotify, conviértela a MP3 de 320 kbps y organiza tu biblioteca por artista, álbum o playlist con etiquetas ID3 completas.",
+  "requestFramePermissions": [
+    "display-capture",
+    "microphone"
+  ],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

@@ -23,8 +23,4 @@ Ya no necesitas instalar FFmpeg manualmente ni configurar variables técnicas: *
 
 ---
 
-## Importante sobre GitHub Pages (`github.io`)
 
-**GitHub Pages (`usuario.github.io`) NO puede ejecutar esta aplicación completa**, porque solo aloja páginas estáticas (`HTML`, `CSS`, `JS`) y **Sonora MP3** usa un servidor Node.js (`server.ts`) para el intercambio OAuth de Spotify y la codificación de audio con FFmpeg.
-
-Para usarla **sin límites en tu propia PC**, usa **`Instalar-y-Abrir-Sonora.bat`** o **`Instalar-y-Abrir-Sonora.command`**. Para usarla en línea desde otra cuenta de **Google AI Studio**, importa el repositorio desde GitHub y configura `SPOTIFY_CLIENT_ID` y `SPOTIFY_CLIENT_SECRET` en Secrets.

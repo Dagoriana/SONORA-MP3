@@ -8,6 +8,7 @@ import type {NextFunction, Request, Response} from 'express';
 import fs from 'fs';
 import http from 'http';
 import JSZip from 'jszip';
+import {createRequire} from 'module';
 import multer from 'multer';
 import NodeID3 from 'node-id3';
 import os from 'os';
@@ -25,8 +26,43 @@ import type {
 } from './src/types.ts';
 
 const execFileAsync = promisify(execFile);
+const require = createRequire(import.meta.url);
 
-const PORT = 3000;
+function resolveBundledBinary(pkgName: string, fallbackCmd: string): string {
+  try {
+    const loaded = require(pkgName);
+    const binPath = typeof loaded === 'string' ? loaded : loaded?.path;
+    if (binPath && fs.existsSync(binPath)) {
+      return binPath;
+    }
+  } catch {
+    // Fall back to system binary in PATH
+  }
+  return fallbackCmd;
+}
+
+const PORT = Number(process.env.PORT) || 3000;
+let FFMPEG_BIN = process.env.FFMPEG_PATH || 'ffmpeg';
+let FFPROBE_BIN = process.env.FFPROBE_PATH || 'ffprobe';
+
+async function initAudioBinaries() {
+  if (!process.env.FFMPEG_PATH) {
+    try {
+      await execFileAsync('ffmpeg', ['-version'], {timeout: 3000});
+      FFMPEG_BIN = 'ffmpeg';
+    } catch {
+      FFMPEG_BIN = resolveBundledBinary('ffmpeg-static', 'ffmpeg');
+    }
+  }
+  if (!process.env.FFPROBE_PATH) {
+    try {
+      await execFileAsync('ffprobe', ['-version'], {timeout: 3000});
+      FFPROBE_BIN = 'ffprobe';
+    } catch {
+      FFPROBE_BIN = resolveBundledBinary('ffprobe-static', 'ffprobe');
+    }
+  }
+}
 const DATA_DIR = path.resolve(process.cwd(), 'library-data');
 const FILES_DIR = path.join(DATA_DIR, 'files');
 const MANIFEST_PATH = path.join(DATA_DIR, 'manifest.json');
@@ -196,6 +232,17 @@ function getRedirectUri(req?: Request): string {
     }
   }
   return 'http://localhost:3000/auth/callback';
+}
+
+function getSessionCookieOptions(req: Request) {
+  const proto = String(req.headers['x-forwarded-proto'] || req.protocol || '');
+  const isHttps = req.secure || proto.includes('https');
+  return {
+    httpOnly: true,
+    secure: isHttps,
+    sameSite: (isHttps ? 'none' : 'lax') as 'none' | 'lax',
+    maxAge: 7 * 24 * 60 * 60 * 1000,
+  };
 }
 
 function isSpotifyConfigured(): boolean {
@@ -551,7 +598,7 @@ async function prepareCoverJpegBuffer(coverUrl?: string): Promise<{buffer: Buffe
         const arrBuf = await res.arrayBuffer();
         fs.writeFileSync(tmpIn, Buffer.from(arrBuf));
         await execFileAsync(
-          'ffmpeg',
+          FFMPEG_BIN,
           ['-y', '-i', tmpIn, '-vf', 'scale=640:640:force_original_aspect_ratio=increase,crop=640:640', '-q:v', '2', tmpOut],
           {timeout: 15_000},
         );
@@ -574,7 +621,7 @@ async function prepareCoverJpegBuffer(coverUrl?: string): Promise<{buffer: Buffe
 async function probeMp3DurationSeconds(mp3Path: string): Promise<number> {
   try {
     const {stdout} = await execFileAsync(
-      'ffprobe',
+      FFPROBE_BIN,
       ['-v', 'error', '-show_entries', 'format=duration', '-of', 'default=noprint_wrappers=1:nokey=1', mp3Path],
       {timeout: 10_000},
     );
@@ -627,6 +674,7 @@ function buildNodeId3Tags(meta: {
 }
 
 async function startServer() {
+  await initAudioBinaries();
   const app = express();
   const upload = multer({
     storage: multer.diskStorage({
@@ -664,7 +712,8 @@ async function startServer() {
     if (sid) {
       spotifySessions.delete(sid);
     }
-    res.clearCookie('sonora_sid', {httpOnly: true, secure: true, sameSite: 'none'});
+    const {maxAge: _ignoredMaxAge, ...clearOpts} = getSessionCookieOptions(req);
+    res.clearCookie('sonora_sid', clearOpts);
     res.json({
       configured: isSpotifyConfigured(),
       connected: false,
@@ -788,12 +837,7 @@ async function startServer() {
         user,
       });
 
-      res.cookie('sonora_sid', sid, {
-        httpOnly: true,
-        secure: true,
-        sameSite: 'none',
-        maxAge: 7 * 24 * 60 * 60 * 1000,
-      });
+      res.cookie('sonora_sid', sid, getSessionCookieOptions(req));
 
       res.send(`
         <html>
@@ -830,7 +874,8 @@ async function startServer() {
       spotifySessions.delete(sid);
     }
     clientCredsCache = null;
-    res.clearCookie('sonora_sid', {httpOnly: true, secure: true, sameSite: 'none'});
+    const {maxAge: _ignoredMaxAge, ...clearOpts} = getSessionCookieOptions(req);
+    res.clearCookie('sonora_sid', clearOpts);
     res.json({ok: true});
   });
 
@@ -863,7 +908,7 @@ async function startServer() {
     }
   });
 
-  app.put('/api/spotify/play', async (req: Request, res: Response) => {
+  const handleSpotifyPlay = async (req: Request, res: Response) => {
     const auth = await getValidUserAccessToken(req);
     if (!auth) {
       res.status(401).json({error: 'No autenticado con Spotify'});
@@ -940,7 +985,10 @@ async function startServer() {
     } catch (err: any) {
       res.status(500).json({error: err?.message || 'Error al iniciar reproducción en Spotify'});
     }
-  });
+  };
+
+  app.post('/api/spotify/play', handleSpotifyPlay);
+  app.put('/api/spotify/play', handleSpotifyPlay);
 
   app.post('/api/spotify/pause', async (req: Request, res: Response) => {
     const auth = await getValidUserAccessToken(req);
@@ -1516,7 +1564,7 @@ async function startServer() {
       if (dynamicsMode === 'peak-headroom') {
         try {
           const probe = await execFileAsync(
-            'ffmpeg',
+            FFMPEG_BIN,
             ['-i', tempInputPath, '-af', 'volumedetect', '-f', 'null', '-'],
             {timeout: 30_000},
           );
@@ -1589,7 +1637,7 @@ async function startServer() {
         if (genre) ffArgs.push('-metadata', `genre=${genre}`);
         ffArgs.push('-movflags', '+faststart', tempOutputPath);
 
-        await execFileAsync('ffmpeg', ffArgs, {timeout: 120_000});
+        await execFileAsync(FFMPEG_BIN, ffArgs, {timeout: 120_000});
       } else {
         const isV0 = audioPreset === ('mp3-v0' as AudioPreset) || (audioPreset as string) === 'v0';
         const is256 = (audioPreset as string) === '256k';
@@ -1602,7 +1650,7 @@ async function startServer() {
             : '320 kbps CBR';
 
         await execFileAsync(
-          'ffmpeg',
+          FFMPEG_BIN,
           [
             '-y',
             '-i',
@@ -1818,7 +1866,7 @@ async function startServer() {
             '+faststart',
             tmpRemux,
           );
-          await execFileAsync('ffmpeg', ffArgs, {timeout: 30_000});
+          await execFileAsync(FFMPEG_BIN, ffArgs, {timeout: 30_000});
           fs.copyFileSync(tmpRemux, currentAbs);
         } finally {
           if (fs.existsSync(tmpRemux)) fs.unlinkSync(tmpRemux);
@@ -2005,7 +2053,7 @@ async function startServer() {
             : 500;
     const message =
       err?.code === 'LIMIT_FILE_SIZE'
-        ? 'El archivo de audio supera el límite permitido (150 MB).'
+        ? 'El archivo de audio supera el límite permitido (300 MB).'
         : err?.message || 'Error interno en el servidor.';
     res.status(status).json({error: message});
   });

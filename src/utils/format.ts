@@ -136,6 +136,11 @@ export async function readApiJson<T = any>(
         'El archivo de audio supera el límite de transferencia del servidor (32 MB). Usa MP3 o comprime la pista antes de subirla.',
       );
     }
+    if (res.status === 403) {
+      throw new Error(
+        'El servidor de vista previa bloqueó la petición (HTTP 403). Recarga la página completa desde AI Studio (F5) o abre la app en una pestaña nueva.',
+      );
+    }
     if (res.status === 502 || res.status === 503 || res.status === 504) {
       throw new Error(
         `El servidor tardó demasiado en responder (HTTP ${res.status}). Intenta de nuevo en unos segundos.`,

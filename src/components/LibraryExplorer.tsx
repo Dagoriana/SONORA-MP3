@@ -30,6 +30,8 @@ interface LibraryExplorerProps {
   onPlayTrack: (track: LibraryTrack) => void;
   activeTrackId?: string;
   onEditId3: (track: LibraryTrack) => void;
+  onDownloadTrack: (track: LibraryTrack) => Promise<void>;
+  onExportZip: (folder: string | null) => Promise<void>;
   onDeleteTrack: (track: LibraryTrack) => Promise<void>;
   onGoExplore: () => void;
 }
@@ -50,11 +52,15 @@ export function LibraryExplorer({
   onPlayTrack,
   activeTrackId,
   onEditId3,
+  onDownloadTrack,
+  onExportZip,
   onDeleteTrack,
   onGoExplore,
 }: LibraryExplorerProps) {
   const [filterText, setFilterText] = useState('');
   const [reorganizing, setReorganizing] = useState(false);
+  const [downloadingId, setDownloadingId] = useState<string | null>(null);
+  const [exportingZip, setExportingZip] = useState(false);
 
   const folders = useMemo(() => buildFolderSummaries(tracks), [tracks]);
 
@@ -88,10 +94,6 @@ export function LibraryExplorer({
     () => visibleTracks.reduce((acc, t) => acc + t.fileSizeBytes, 0),
     [visibleTracks],
   );
-
-  const zipUrl = selectedFolder
-    ? `/api/library/export-zip?folder=${encodeURIComponent(selectedFolder)}`
-    : '/api/library/export-zip';
 
   if (tracks.length === 0) {
     return (
@@ -174,13 +176,28 @@ export function LibraryExplorer({
             <Loader2 size={16} className="animate-spin text-[#1DB954]" />
           )}
 
-          <a
-            href={zipUrl}
-            className="inline-flex items-center gap-2 px-4 py-2 rounded-none bg-[#1DB954] hover:bg-[#1ED760] text-black text-xs font-bold transition-colors whitespace-nowrap shrink-0 shadow-[2px_2px_0_#FFFFFF]"
+          <button
+            type="button"
+            disabled={exportingZip}
+            onClick={async () => {
+              setExportingZip(true);
+              try {
+                await onExportZip(selectedFolder);
+              } finally {
+                setExportingZip(false);
+              }
+            }}
+            className="inline-flex items-center gap-2 px-4 py-2 rounded-none bg-[#1DB954] hover:bg-[#1ED760] disabled:opacity-50 text-black text-xs font-bold transition-colors whitespace-nowrap shrink-0 shadow-[2px_2px_0_#FFFFFF]"
           >
-            <Archive size={14} />
-            <span>{selectedFolder ? 'Exportar carpeta (.zip)' : 'Descargar biblioteca (.zip)'}</span>
-          </a>
+            {exportingZip ? <Loader2 size={14} className="animate-spin" /> : <Archive size={14} />}
+            <span>
+              {exportingZip
+                ? 'Preparando ZIP...'
+                : selectedFolder
+                  ? 'Exportar carpeta (.zip)'
+                  : 'Descargar biblioteca (.zip)'}
+            </span>
+          </button>
         </div>
       </section>
 
@@ -302,8 +319,13 @@ export function LibraryExplorer({
 
                 <div className="hidden lg:block w-44 text-xs text-neutral-400 truncate shrink-0">
                   <span className="font-mono text-neutral-200">{tr.bitrateLabel}</span> ·{' '}
-                  {tr.outputFormat === 'm4a' ? 'M4A MP4' : 'ID3v2.3'}
+                  {tr.outputFormat === 'flac'
+                    ? 'FLAC'
+                    : tr.outputFormat === 'm4a'
+                      ? 'M4A MP4'
+                      : 'ID3v2.3'}
                   {tr.hasEmbeddedCover ? ' · Portada' : ''}
+                  {tr.hasLyrics ? ' · Letra' : ''}
                 </div>
 
                 <div className="hidden md:block w-16 text-right font-mono text-xs text-neutral-400 tabular-nums shrink-0">
@@ -342,14 +364,27 @@ export function LibraryExplorer({
                     >
                       <Tag size={14} />
                     </button>
-                    <a
-                      href={`/api/library/${tr.id}/download`}
-                      className="p-1.5 rounded-none border border-transparent hover:border-[#1DB954]/50 text-neutral-400 hover:text-[#1DB954] hover:bg-white/[0.06] transition-colors"
-                      title={`Descargar .${tr.outputFormat === 'm4a' ? 'm4a' : 'mp3'}`}
+                    <button
+                      type="button"
+                      disabled={downloadingId === tr.id}
+                      onClick={async () => {
+                        setDownloadingId(tr.id);
+                        try {
+                          await onDownloadTrack(tr);
+                        } finally {
+                          setDownloadingId((curr) => (curr === tr.id ? null : curr));
+                        }
+                      }}
+                      className="p-1.5 rounded-none border border-transparent hover:border-[#1DB954]/50 text-neutral-400 hover:text-[#1DB954] hover:bg-white/[0.06] disabled:opacity-50 transition-colors"
+                      title={`Descargar .${tr.outputFormat}`}
                       aria-label={`Descargar ${tr.fileName}`}
                     >
-                      <Download size={14} />
-                    </a>
+                      {downloadingId === tr.id ? (
+                        <Loader2 size={14} className="animate-spin text-[#1DB954]" />
+                      ) : (
+                        <Download size={14} />
+                      )}
+                    </button>
                     <button
                       type="button"
                       onClick={() => onDeleteTrack(tr)}

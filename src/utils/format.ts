@@ -1,11 +1,11 @@
-import type {AudioPreset, LibraryTrack, OrganizationMode} from '../types';
+import type {AudioPreset, LibraryTrack, OrganizationMode, OutputFormat} from '../types';
 
 export const DEFAULT_COVER_URL = '/src/assets/images/default_album_cover_1795087988671.jpg';
 export const HERO_BANNER_URL = '/src/assets/images/studio_vinyl_hero_1795087989141.jpg';
 
 export const AUDIO_PRESETS: {
   id: AudioPreset;
-  format: 'mp3' | 'm4a';
+  format: OutputFormat;
   shortLabel: string;
   detailLabel: string;
 }[] = [
@@ -26,6 +26,12 @@ export const AUDIO_PRESETS: {
     format: 'm4a',
     shortLabel: 'M4A Lossless',
     detailLabel: 'M4A ALAC Sin pérdida · 48 kHz · Metadatos MP4',
+  },
+  {
+    id: 'flac-lossless',
+    format: 'flac',
+    shortLabel: 'FLAC 24-bit',
+    detailLabel: 'FLAC 24-bit Sin pérdida · 48 kHz · Portada + Letras',
   },
   {
     id: 'mp3-v0',
@@ -281,4 +287,135 @@ export async function uploadAudioAndConvert<T = any>(
     },
     fallbackError,
   );
+}
+
+export function getTrackMimeType(format: OutputFormat): string {
+  if (format === 'm4a') return 'audio/mp4';
+  if (format === 'flac') return 'audio/flac';
+  return 'audio/mpeg';
+}
+
+function triggerLocalBlobSave(blob: Blob, fileName: string): void {
+  const objUrl = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = objUrl;
+  a.download = fileName;
+  a.rel = 'noopener';
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  window.setTimeout(() => URL.revokeObjectURL(objUrl), 60_000);
+}
+
+async function fetchBinarySlice(url: string, fallbackError: string): Promise<ArrayBuffer> {
+  const res = await fetch(url, {
+    credentials: 'same-origin',
+    cache: 'no-store',
+    headers: {
+      'X-Requested-With': 'XMLHttpRequest',
+    },
+  });
+
+  const contentType = res.headers.get('content-type') || '';
+  if (contentType.includes('text/html')) {
+    await readApiJson(res, fallbackError);
+  }
+  if (!res.ok) {
+    try {
+      await readApiJson(res, fallbackError);
+    } catch (err: any) {
+      throw new Error(err?.message || `${fallbackError} (HTTP ${res.status})`);
+    }
+  }
+  return res.arrayBuffer();
+}
+
+export async function downloadFileInChunks(options: {
+  buildChunkUrl: (start: number, end: number) => string;
+  totalBytes: number;
+  fileName: string;
+  mimeType: string;
+  fallbackError: string;
+  onProgress?: (pct: number) => void;
+}): Promise<void> {
+  const {buildChunkUrl, totalBytes, fileName, mimeType, fallbackError, onProgress} = options;
+  if (!Number.isFinite(totalBytes) || totalBytes <= 0) {
+    throw new Error('El archivo está vacío o no se encontró en el servidor.');
+  }
+
+  const parts: ArrayBuffer[] = [];
+  let offset = 0;
+
+  while (offset < totalBytes) {
+    const end = Math.min(totalBytes - 1, offset + CHUNK_SIZE_BYTES - 1);
+    const buf = await fetchBinarySlice(buildChunkUrl(offset, end), fallbackError);
+    if (buf.byteLength === 0) {
+      break;
+    }
+    parts.push(buf);
+    offset += buf.byteLength;
+    onProgress?.(Math.min(100, Math.round((offset / totalBytes) * 100)));
+  }
+
+  const blob = new Blob(parts, {type: mimeType});
+  triggerLocalBlobSave(blob, fileName);
+}
+
+export async function downloadLibraryTrack(
+  track: LibraryTrack,
+  onProgress?: (pct: number) => void,
+): Promise<void> {
+  let totalBytes = track.fileSizeBytes;
+  let fileName = track.fileName;
+  let outputFormat = track.outputFormat;
+
+  if (!totalBytes || totalBytes <= 0) {
+    const info = await apiFetchJson<{
+      fileSizeBytes: number;
+      fileName: string;
+      outputFormat: OutputFormat;
+    }>(`/api/library/${track.id}/info`, {}, 'No se pudo consultar el archivo.');
+    totalBytes = info.fileSizeBytes;
+    fileName = info.fileName || fileName;
+    outputFormat = info.outputFormat || outputFormat;
+  }
+
+  await downloadFileInChunks({
+    buildChunkUrl: (start, end) =>
+      `/api/library/${track.id}/download?chunkStart=${start}&chunkEnd=${end}`,
+    totalBytes,
+    fileName,
+    mimeType: getTrackMimeType(outputFormat),
+    fallbackError: `Error al descargar ${fileName}.`,
+    onProgress,
+  });
+}
+
+export async function downloadLibraryZip(
+  folder?: string | null,
+  onProgress?: (pct: number) => void,
+): Promise<void> {
+  const prep = await apiFetchJson<{
+    zipId: string;
+    fileName: string;
+    totalBytes: number;
+  }>(
+    '/api/library/export-zip/prepare',
+    {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({folder: folder || ''}),
+    },
+    'No se pudo preparar la exportación ZIP.',
+  );
+
+  await downloadFileInChunks({
+    buildChunkUrl: (start, end) =>
+      `/api/library/export-zip/chunk/${encodeURIComponent(prep.zipId)}?chunkStart=${start}&chunkEnd=${end}`,
+    totalBytes: prep.totalBytes,
+    fileName: prep.fileName,
+    mimeType: 'application/zip',
+    fallbackError: 'Error al descargar el archivo ZIP.',
+    onProgress,
+  });
 }

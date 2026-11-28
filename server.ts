@@ -101,7 +101,12 @@ function readManifest(): LibraryManifest {
             .map((t) => ({
               ...t,
               outputFormat:
-                t.outputFormat || (t.fileName?.toLowerCase().endsWith('.m4a') ? 'm4a' : 'mp3'),
+                t.outputFormat ||
+                (t.fileName?.toLowerCase().endsWith('.flac')
+                  ? 'flac'
+                  : t.fileName?.toLowerCase().endsWith('.m4a')
+                    ? 'm4a'
+                    : 'mp3'),
             })),
         };
       }
@@ -142,7 +147,12 @@ function computeRelativePath(
   const title = sanitizeSegment(track.title, 'Pista sin título');
   const num = padTrackNumber(track.trackNumber);
   const playlist = sanitizeSegment(track.playlistName || 'Importados', 'Importados');
-  const ext = track.outputFormat === 'm4a' ? 'm4a' : 'mp3';
+  const ext =
+    track.outputFormat === 'flac'
+      ? 'flac'
+      : track.outputFormat === 'm4a'
+        ? 'm4a'
+        : 'mp3';
 
   let folderPath = '';
   let fileName = '';
@@ -632,6 +642,43 @@ async function probeMp3DurationSeconds(mp3Path: string): Promise<number> {
   }
 }
 
+async function fetchLyricsFromLrclib(
+  title: string,
+  artist: string,
+  album: string,
+  durationSec?: number,
+): Promise<string> {
+  if (!title || title === 'Pista sin título' || !artist || artist === 'Artista Desconocido') {
+    return '';
+  }
+  const primaryArtist = artist.split(',')[0].trim();
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 2500);
+  try {
+    const params = new URLSearchParams({
+      track_name: title,
+      artist_name: primaryArtist,
+    });
+    if (album && album !== 'Sencillos' && album !== 'Capturas') {
+      params.set('album_name', album);
+    }
+    if (durationSec && durationSec > 0) {
+      params.set('duration', String(Math.round(durationSec)));
+    }
+    const res = await fetch(`https://lrclib.net/api/get?${params.toString()}`, {
+      signal: controller.signal,
+      headers: {'User-Agent': 'SonoraMP3/1.0'},
+    });
+    if (!res.ok) return '';
+    const data = (await res.json()) as {syncedLyrics?: string; plainLyrics?: string};
+    return String(data.syncedLyrics || data.plainLyrics || '').trim();
+  } catch {
+    return '';
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 function buildNodeId3Tags(meta: {
   title: string;
   artist: string;
@@ -644,6 +691,7 @@ function buildNodeId3Tags(meta: {
   genre: string;
   isrc: string;
   comment: string;
+  lyrics?: string;
   coverBuffer?: Buffer;
 }): NodeID3.Tags {
   const tags: NodeID3.Tags = {
@@ -661,6 +709,13 @@ function buildNodeId3Tags(meta: {
       text: meta.comment || 'Convertido con Sonora MP3',
     },
   };
+
+  if (meta.lyrics) {
+    tags.unsynchronisedLyrics = {
+      language: 'spa',
+      text: meta.lyrics,
+    };
+  }
 
   if (meta.coverBuffer && meta.coverBuffer.length > 0) {
     tags.image = {
@@ -1529,7 +1584,11 @@ async function startServer() {
       const safeUploadExt = /^\.[a-z0-9]{1,8}$/.test(rawUploadExt) ? rawUploadExt : '.wav';
 
       const outputFormat: OutputFormat =
-        audioPreset === 'm4a-aac-320' || audioPreset === 'm4a-alac' ? 'm4a' : 'mp3';
+        audioPreset === 'flac-lossless'
+          ? 'flac'
+          : audioPreset === 'm4a-aac-320' || audioPreset === 'm4a-alac'
+            ? 'm4a'
+            : 'mp3';
       tempOutputPath = path.join(os.tmpdir(), `sonora-out-${crypto.randomUUID()}.${outputFormat}`);
 
       if (!tempInputPath && uploadId && /^[a-f0-9-]{16,64}$/i.test(uploadId)) {
@@ -1584,7 +1643,11 @@ async function startServer() {
         }
       }
 
-      const {buffer: coverBuffer, fromRemote} = await prepareCoverJpegBuffer(coverUrl);
+      const inputDurationSec = await probeMp3DurationSeconds(tempInputPath);
+      const [{buffer: coverBuffer, fromRemote}, lyricsText] = await Promise.all([
+        prepareCoverJpegBuffer(coverUrl),
+        fetchLyricsFromLrclib(title, artist, album, inputDurationSec),
+      ]);
       if (coverBuffer.length > 0) {
         fs.writeFileSync(tempCoverPath, coverBuffer);
       }
@@ -1592,7 +1655,59 @@ async function startServer() {
       let bitrateLabel = '320 kbps CBR';
       let sampleRateHz = 48000;
 
-      if (outputFormat === 'm4a') {
+      if (outputFormat === 'flac') {
+        bitrateLabel = 'FLAC 24-bit Lossless';
+        sampleRateHz = 48000;
+
+        const ffArgs: string[] = ['-y', '-i', tempInputPath];
+        if (coverBuffer.length > 0) {
+          ffArgs.push('-i', tempCoverPath, '-map', '0:a', '-map', '1:v');
+        } else {
+          ffArgs.push('-vn');
+        }
+        ffArgs.push(
+          '-af',
+          audioFilterChain,
+          '-c:a',
+          'flac',
+          '-compression_level',
+          '8',
+          '-sample_fmt',
+          's32',
+          '-bits_per_raw_sample:a',
+          '24',
+          '-ar',
+          '48000',
+          '-ac',
+          '2',
+        );
+        if (coverBuffer.length > 0) {
+          ffArgs.push('-c:v', 'mjpeg', '-disposition:v:0', 'attached_pic');
+        }
+        ffArgs.push(
+          '-metadata',
+          `title=${title}`,
+          '-metadata',
+          `artist=${artist}`,
+          '-metadata',
+          `album_artist=${albumArtist}`,
+          '-metadata',
+          `album=${album}`,
+          '-metadata',
+          `track=${trackNumber}/${totalTracks}`,
+          '-metadata',
+          `disc=${discNumber}`,
+          '-metadata',
+          `comment=${comment}`,
+        );
+        if (year) ffArgs.push('-metadata', `date=${year}`);
+        if (genre) ffArgs.push('-metadata', `genre=${genre}`);
+        if (isrc) ffArgs.push('-metadata', `isrc=${isrc}`);
+        if (lyricsText) ffArgs.push('-metadata', `lyrics=${lyricsText}`);
+        ffArgs.push(tempOutputPath);
+
+        await execFileAsync(FFMPEG_BIN, ffArgs, {timeout: 120_000});
+      } else if (outputFormat === 'm4a') {
         const isAlac = audioPreset === 'm4a-alac';
         bitrateLabel = isAlac ? 'ALAC Lossless' : 'AAC 320 kbps HD';
         sampleRateHz = 48000;
@@ -1635,13 +1750,18 @@ async function startServer() {
         );
         if (year) ffArgs.push('-metadata', `date=${year}`);
         if (genre) ffArgs.push('-metadata', `genre=${genre}`);
+        if (lyricsText) ffArgs.push('-metadata', `lyrics=${lyricsText}`);
         ffArgs.push('-movflags', '+faststart', tempOutputPath);
 
         await execFileAsync(FFMPEG_BIN, ffArgs, {timeout: 120_000});
       } else {
         const isV0 = audioPreset === ('mp3-v0' as AudioPreset) || (audioPreset as string) === 'v0';
         const is256 = (audioPreset as string) === '256k';
-        const qualityArgs = isV0 ? ['-q:a', '0'] : is256 ? ['-b:a', '256k'] : ['-b:a', '320k'];
+        const qualityArgs = isV0
+          ? ['-q:a', '0']
+          : is256
+            ? ['-b:a', '256k']
+            : ['-b:a', '320k', '-cutoff', '20500'];
         sampleRateHz = isV0 ? 44100 : 48000;
         bitrateLabel = isV0
           ? 'VBR V0 (~245 kbps)'
@@ -1688,6 +1808,7 @@ async function startServer() {
           genre,
           isrc,
           comment,
+          lyrics: lyricsText,
           coverBuffer,
         });
 
@@ -1727,6 +1848,7 @@ async function startServer() {
         spotifyUrl,
         coverUrl: fromRemote ? coverUrl : '/src/assets/images/default_album_cover_1795087988671.jpg',
         hasEmbeddedCover: coverBuffer.length > 0,
+        hasLyrics: Boolean(lyricsText),
         outputFormat,
         bitrateLabel,
         sampleRateHz,
@@ -1825,8 +1947,9 @@ async function startServer() {
     };
 
     try {
-      if (existing.outputFormat === 'm4a') {
-        const tmpRemux = path.join(os.tmpdir(), `sonora-remux-${crypto.randomUUID()}.m4a`);
+      if (existing.outputFormat === 'm4a' || existing.outputFormat === 'flac') {
+        const ext = existing.outputFormat;
+        const tmpRemux = path.join(os.tmpdir(), `sonora-remux-${crypto.randomUUID()}.${ext}`);
         const tmpCover = path.join(os.tmpdir(), `sonora-remux-cov-${crypto.randomUUID()}.jpg`);
         try {
           const ffArgs: string[] = ['-y', '-i', currentAbs];
@@ -1862,10 +1985,11 @@ async function startServer() {
             `date=${updated.year}`,
             '-metadata',
             `genre=${updated.genre}`,
-            '-movflags',
-            '+faststart',
-            tmpRemux,
           );
+          if (ext === 'm4a') {
+            ffArgs.push('-movflags', '+faststart');
+          }
+          ffArgs.push(tmpRemux);
           await execFileAsync(FFMPEG_BIN, ffArgs, {timeout: 30_000});
           fs.copyFileSync(tmpRemux, currentAbs);
         } finally {
@@ -1960,7 +2084,12 @@ async function startServer() {
     const stat = fs.statSync(absPath);
     const total = stat.size;
     const range = req.headers.range;
-    const contentType = track.outputFormat === 'm4a' ? 'audio/mp4' : 'audio/mpeg';
+    const contentType =
+      track.outputFormat === 'flac'
+        ? 'audio/flac'
+        : track.outputFormat === 'm4a'
+          ? 'audio/mp4'
+          : 'audio/mpeg';
 
     if (range) {
       const parts = range.replace(/bytes=/, '').split('-');
@@ -1984,6 +2113,27 @@ async function startServer() {
     }
   });
 
+  app.get('/api/library/:id/info', (req: Request, res: Response) => {
+    const manifest = readManifest();
+    const track = manifest.tracks.find((t) => t.id === req.params.id);
+    if (!track) {
+      res.status(404).json({error: 'Pista no encontrada.'});
+      return;
+    }
+    const absPath = path.join(FILES_DIR, ...track.relativePath.split('/'));
+    if (!fs.existsSync(absPath)) {
+      res.status(404).json({error: 'Archivo de audio no encontrado.'});
+      return;
+    }
+    const stat = fs.statSync(absPath);
+    res.json({
+      id: track.id,
+      fileName: track.fileName,
+      outputFormat: track.outputFormat,
+      fileSizeBytes: stat.size,
+    });
+  });
+
   app.get('/api/library/:id/download', (req: Request, res: Response) => {
     const manifest = readManifest();
     const track = manifest.tracks.find((t) => t.id === req.params.id);
@@ -1993,10 +2143,135 @@ async function startServer() {
     }
     const absPath = path.join(FILES_DIR, ...track.relativePath.split('/'));
     if (!fs.existsSync(absPath)) {
-      res.status(404).json({error: 'Archivo MP3 no encontrado.'});
+      res.status(404).json({error: 'Archivo de audio no encontrado.'});
       return;
     }
+
+    if (req.query.chunkStart !== undefined) {
+      const stat = fs.statSync(absPath);
+      const total = stat.size;
+      const start = Math.max(0, Number(req.query.chunkStart) || 0);
+      const requestedEnd =
+        req.query.chunkEnd !== undefined
+          ? Number(req.query.chunkEnd)
+          : start + 10 * 1024 * 1024 - 1;
+      const maxSliceEnd = start + 16 * 1024 * 1024 - 1;
+      const end = Math.min(total - 1, Number.isFinite(requestedEnd) ? requestedEnd : total - 1, maxSliceEnd);
+      if (start >= total || end < start) {
+        res.status(416).json({error: 'Rango de descarga inválido.'});
+        return;
+      }
+      const len = end - start + 1;
+      res.writeHead(200, {
+        'Content-Type': 'application/octet-stream',
+        'Content-Length': len,
+        'X-Total-Bytes': String(total),
+        'Cache-Control': 'no-store',
+      });
+      fs.createReadStream(absPath, {start, end}).pipe(res);
+      return;
+    }
+
     res.download(absPath, track.fileName);
+  });
+
+  const preparedZipExports = new Map<string, {zipPath: string; fileName: string; totalBytes: number}>();
+
+  app.post('/api/library/export-zip/prepare', async (req: Request, res: Response) => {
+    try {
+      const folderFilter = String(req.body?.folder || '').trim();
+      const manifest = readManifest();
+      const tracks = folderFilter
+        ? manifest.tracks.filter(
+            (t) => t.folderPath === folderFilter || t.folderPath.startsWith(`${folderFilter}/`),
+          )
+        : manifest.tracks;
+
+      if (tracks.length === 0) {
+        res.status(400).json({error: 'No hay canciones para exportar en esta carpeta.'});
+        return;
+      }
+
+      const zip = new JSZip();
+      for (const track of tracks) {
+        const absPath = path.join(FILES_DIR, ...track.relativePath.split('/'));
+        if (fs.existsSync(absPath)) {
+          zip.file(track.relativePath, fs.readFileSync(absPath));
+        }
+      }
+
+      const zipBuffer = await zip.generateAsync({
+        type: 'nodebuffer',
+        compression: 'STORE',
+      });
+
+      const zipId = crypto.randomUUID();
+      const zipPath = path.join(os.tmpdir(), `sonora-export-${zipId}.zip`);
+      fs.writeFileSync(zipPath, zipBuffer);
+
+      const fileName = folderFilter
+        ? `${sanitizeSegment(folderFilter.replace(/\//g, ' - '), 'Sonora-MP3')}.zip`
+        : 'Sonora-MP3-Biblioteca.zip';
+
+      preparedZipExports.set(zipId, {
+        zipPath,
+        fileName,
+        totalBytes: zipBuffer.length,
+      });
+
+      setTimeout(() => {
+        const entry = preparedZipExports.get(zipId);
+        if (entry) {
+          preparedZipExports.delete(zipId);
+          if (fs.existsSync(entry.zipPath)) fs.unlinkSync(entry.zipPath);
+        }
+      }, 10 * 60 * 1000).unref?.();
+
+      res.json({zipId, fileName, totalBytes: zipBuffer.length});
+    } catch (err: any) {
+      res.status(500).json({error: err?.message || 'Error preparando el archivo ZIP.'});
+    }
+  });
+
+  app.get('/api/library/export-zip/chunk/:zipId', (req: Request, res: Response) => {
+    const zipId = String(req.params.zipId || '');
+    const entry = preparedZipExports.get(zipId);
+    if (!entry || !fs.existsSync(entry.zipPath)) {
+      res.status(404).json({error: 'Exportación ZIP expirada o no encontrada.'});
+      return;
+    }
+
+    const total = entry.totalBytes;
+    const start = Math.max(0, Number(req.query.chunkStart) || 0);
+    const requestedEnd =
+      req.query.chunkEnd !== undefined
+        ? Number(req.query.chunkEnd)
+        : start + 10 * 1024 * 1024 - 1;
+    const end = Math.min(
+      total - 1,
+      Number.isFinite(requestedEnd) ? requestedEnd : total - 1,
+      start + 16 * 1024 * 1024 - 1,
+    );
+    if (start >= total || end < start) {
+      res.status(416).json({error: 'Rango de descarga inválido.'});
+      return;
+    }
+
+    const len = end - start + 1;
+    res.writeHead(200, {
+      'Content-Type': 'application/octet-stream',
+      'Content-Length': len,
+      'X-Total-Bytes': String(total),
+      'Cache-Control': 'no-store',
+    });
+    const stream = fs.createReadStream(entry.zipPath, {start, end});
+    stream.on('end', () => {
+      if (end + 1 >= total) {
+        preparedZipExports.delete(zipId);
+        if (fs.existsSync(entry.zipPath)) fs.unlinkSync(entry.zipPath);
+      }
+    });
+    stream.pipe(res);
   });
 
   app.get('/api/library/export-zip', async (req: Request, res: Response) => {
@@ -2010,7 +2285,7 @@ async function startServer() {
       : manifest.tracks;
 
     if (tracks.length === 0) {
-      res.status(400).json({error: 'No hay canciones MP3 para exportar en esta carpeta.'});
+      res.status(400).json({error: 'No hay canciones para exportar en esta carpeta.'});
       return;
     }
 
@@ -2024,7 +2299,7 @@ async function startServer() {
 
     const zipBuffer = await zip.generateAsync({
       type: 'nodebuffer',
-      compression: 'STORE', // MP3 is already compressed; STORE makes export instantaneous
+      compression: 'STORE',
     });
 
     const zipName = folderFilter

@@ -32,6 +32,7 @@ interface PlayerBarProps {
   hasNext: boolean;
   hasPrev: boolean;
   onEditId3?: (track: LibraryTrack) => void;
+  onDownloadTrack?: (track: LibraryTrack) => Promise<void>;
 }
 
 export function PlayerBar({
@@ -43,6 +44,7 @@ export function PlayerBar({
   hasNext,
   hasPrev,
   onEditId3,
+  onDownloadTrack,
 }: PlayerBarProps) {
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const [currentTime, setCurrentTime] = useState(0);
@@ -201,14 +203,17 @@ export function PlayerBar({
                 <Tag size={16} />
               </button>
             )}
-              <a
-                href={`/api/library/${currentTrack.libraryTrack.id}/download`}
+            {onDownloadTrack && (
+              <button
+                type="button"
+                onClick={() => onDownloadTrack(currentTrack.libraryTrack!)}
                 className="p-2 text-neutral-400 hover:text-[#1DB954] rounded-none border border-transparent hover:border-[#1DB954]/50 transition-colors"
-                title={`Descargar archivo ${currentTrack.libraryTrack.outputFormat === 'm4a' ? 'M4A' : 'MP3'}`}
-                aria-label={`Descargar archivo ${currentTrack.libraryTrack.outputFormat === 'm4a' ? 'M4A' : 'MP3'}`}
+                title={`Descargar archivo ${currentTrack.libraryTrack.outputFormat.toUpperCase()}`}
+                aria-label={`Descargar archivo ${currentTrack.libraryTrack.outputFormat.toUpperCase()}`}
               >
-              <Download size={16} />
-            </a>
+                <Download size={16} />
+              </button>
+            )}
           </>
         )}
 

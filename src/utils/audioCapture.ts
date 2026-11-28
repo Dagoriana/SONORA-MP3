@@ -1,3 +1,5 @@
+import type {CaptureSourceMode} from '../types';
+
 export interface CleanAudioCaptureResult {
   stream: MediaStream;
   audioTrack: MediaStreamTrack;
@@ -20,6 +22,7 @@ export interface LosslessStreamRecorder {
 
 export async function requestCleanAudioCaptureStream(
   silentCapture = true,
+  sourceMode: CaptureSourceMode = 'sdk',
 ): Promise<CleanAudioCaptureResult> {
   if (!navigator.mediaDevices?.getDisplayMedia) {
     throw new Error('Tu navegador no soporta captura directa de audio.');
@@ -36,15 +39,20 @@ export async function requestCleanAudioCaptureStream(
 
   let displayStream: MediaStream;
 
+  const isDesktop = sourceMode === 'desktop';
+
   try {
     displayStream = await navigator.mediaDevices.getDisplayMedia({
       video: true,
-      audio: {
-        ...baseAudioConstraints,
-        suppressLocalAudioPlayback: silentCapture,
-      } as MediaTrackConstraints,
-      preferCurrentTab: true,
-      selfBrowserSurface: 'include',
+      audio: isDesktop
+        ? baseAudioConstraints
+        : ({
+            ...baseAudioConstraints,
+            suppressLocalAudioPlayback: silentCapture,
+          } as MediaTrackConstraints),
+      ...(isDesktop
+        ? {systemAudio: 'include', monitorTypeSurfaces: 'include'}
+        : {preferCurrentTab: true, selfBrowserSurface: 'include'}),
     } as MediaStreamConstraints);
   } catch (err: any) {
     if (err?.name === 'NotAllowedError' || err?.name === 'AbortError') {
@@ -60,7 +68,7 @@ export async function requestCleanAudioCaptureStream(
         noiseSuppression: false,
         autoGainControl: false,
       } as MediaTrackConstraints,
-      preferCurrentTab: true,
+      ...(isDesktop ? {} : {preferCurrentTab: true}),
     } as MediaStreamConstraints);
   }
 
@@ -68,7 +76,9 @@ export async function requestCleanAudioCaptureStream(
   if (audioTracks.length === 0) {
     displayStream.getTracks().forEach((t) => t.stop());
     throw new Error(
-      'Debes marcar "Compartir audio" para capturar las pistas limpias sin altavoces.',
+      isDesktop
+        ? 'Debes elegir "Toda la pantalla" y marcar "Compartir audio del sistema" para capturar desde tu Spotify de PC.'
+        : 'Debes marcar "Compartir audio" para capturar las pistas limpias sin altavoces.',
     );
   }
 
@@ -78,7 +88,7 @@ export async function requestCleanAudioCaptureStream(
   if (audioTrack.applyConstraints) {
     try {
       await audioTrack.applyConstraints({
-        ...(silentCapture ? {suppressLocalAudioPlayback: true} : {}),
+        ...(!isDesktop && silentCapture ? {suppressLocalAudioPlayback: true} : {}),
         echoCancellation: false,
         noiseSuppression: false,
         autoGainControl: false,

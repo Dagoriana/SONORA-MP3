@@ -203,23 +203,31 @@ export function useSpotifyWebPlayer(
     }
   }, []);
 
-  const playTrackUri = useCallback(async (trackId: string) => {
-    try {
-      await playerRef.current?.activateElement?.();
-      await playerRef.current?.setVolume?.(1.0);
-    } catch {
-      // Ignore if already activated
-    }
+  const playTrackUri = useCallback(async (trackId: string, overrideDeviceId?: string) => {
+    const cleanOverride = overrideDeviceId?.trim();
+    let currentDeviceId = cleanOverride || deviceIdRef.current;
 
-    let currentDeviceId = deviceIdRef.current;
-    if (!currentDeviceId && playerRef.current) {
-      await playerRef.current.connect().catch(() => false);
-      await new Promise((r) => setTimeout(r, 1200));
-      currentDeviceId = deviceIdRef.current;
+    if (!cleanOverride) {
+      try {
+        await playerRef.current?.activateElement?.();
+        await playerRef.current?.setVolume?.(1.0);
+      } catch {
+        // Ignore if already activated
+      }
+
+      if (!currentDeviceId && playerRef.current) {
+        await playerRef.current.connect().catch(() => false);
+        await new Promise((r) => setTimeout(r, 1200));
+        currentDeviceId = deviceIdRef.current;
+      }
     }
 
     if (!currentDeviceId) {
-      throw new Error('El reproductor de Spotify Premium aún no está listo.');
+      throw new Error(
+        cleanOverride
+          ? 'No se encontró el dispositivo Spotify de escritorio activo.'
+          : 'El reproductor de Spotify Premium aún no está listo.',
+      );
     }
 
     await apiFetchJson(
@@ -237,8 +245,8 @@ export function useSpotifyWebPlayer(
     );
   }, []);
 
-  const pausePlayback = useCallback(async () => {
-    const currentDeviceId = deviceIdRef.current;
+  const pausePlayback = useCallback(async (overrideDeviceId?: string) => {
+    const currentDeviceId = overrideDeviceId?.trim() || deviceIdRef.current;
     if (!currentDeviceId) return;
     await fetch('/api/spotify/pause', {
       method: 'POST',

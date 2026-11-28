@@ -17,6 +17,7 @@ import {SpotifyExplorer} from './components/SpotifyExplorer';
 import {useSpotifyWebPlayer} from './hooks/useSpotifyWebPlayer';
 import type {
   AudioPreset,
+  CaptureSourceMode,
   DownloadQueueItem,
   DynamicsMode,
   LibraryTrack,
@@ -32,7 +33,13 @@ import {
   type RecordedAudioOutput,
   requestCleanAudioCaptureStream,
 } from './utils/audioCapture';
-import {apiFetchJson, getPresetMeta, uploadAudioAndConvert} from './utils/format';
+import {
+  apiFetchJson,
+  downloadLibraryTrack,
+  downloadLibraryZip,
+  getPresetMeta,
+  uploadAudioAndConvert,
+} from './utils/format';
 
 interface ToastMessage {
   id: string;
@@ -60,6 +67,7 @@ export default function App() {
   // Audio Library & Conversion State
   const [audioPreset, setAudioPreset] = useState<AudioPreset>('mp3-320');
   const [dynamicsMode, setDynamicsMode] = useState<DynamicsMode>('original');
+  const [captureSourceMode, setCaptureSourceMode] = useState<CaptureSourceMode>('sdk');
   const [spotifyPlayerState, setSpotifyPlayerState] = useState<SpotifyPlayerState | null>(null);
   const [loadingPlayerState, setLoadingPlayerState] = useState(false);
   const [applyingSpotifyParams, setApplyingSpotifyParams] = useState(false);
@@ -92,11 +100,16 @@ export default function App() {
   const stopRequestedRef = useRef(false);
   const tabAudioStreamRef = useRef<MediaStream | null>(null);
   const activeRecorderRef = useRef<LosslessStreamRecorder | null>(null);
+  const activeCaptureDeviceIdRef = useRef<string | null>(null);
   const trackEndedWaiterRef = useRef<{trackId: string; resolve: () => void} | null>(null);
   const audioPresetRef = useRef(audioPreset);
   audioPresetRef.current = audioPreset;
   const dynamicsModeRef = useRef(dynamicsMode);
   dynamicsModeRef.current = dynamicsMode;
+  const captureSourceModeRef = useRef<CaptureSourceMode>(captureSourceMode);
+  captureSourceModeRef.current = captureSourceMode;
+  const spotifyPlayerStateRef = useRef<SpotifyPlayerState | null>(spotifyPlayerState);
+  spotifyPlayerStateRef.current = spotifyPlayerState;
   const orgModeRef = useRef(organizationMode);
   orgModeRef.current = organizationMode;
   const autoDownloadRef = useRef(autoDownloadToDevice);
@@ -171,7 +184,7 @@ export default function App() {
     }
   }, []);
 
-  const refreshSpotifyPlayerState = useCallback(async () => {
+  const refreshSpotifyPlayerState = useCallback(async (): Promise<SpotifyPlayerState | null> => {
     setLoadingPlayerState(true);
     try {
       const snapshot = await apiFetchJson<SpotifyPlayerState>(
@@ -180,11 +193,28 @@ export default function App() {
         'Error consultando dispositivo Spotify.',
       );
       setSpotifyPlayerState(snapshot);
+      spotifyPlayerStateRef.current = snapshot;
+      return snapshot;
     } catch {
-      // Ignore transient state errors when no active player exists yet
+      return null;
     } finally {
       setLoadingPlayerState(false);
     }
+  }, []);
+
+  const resolveDesktopDevice = useCallback((stateOverride?: SpotifyPlayerState | null) => {
+    const st = stateOverride ?? spotifyPlayerStateRef.current;
+    if (!st) return null;
+    const sdkId = sdkRef.current.deviceId;
+    if (st.activeDevice && st.activeDevice.id && st.activeDevice.id !== sdkId) {
+      return st.activeDevice;
+    }
+    const candidates = (st.devices || []).filter((d) => d.id && d.id !== sdkId);
+    if (candidates.length === 0) return null;
+    return (
+      candidates.find((d) => d.type?.toLowerCase() === 'computer') ||
+      candidates[0]
+    );
   }, []);
 
   const configureSpotifyPlayer = useCallback(
@@ -220,6 +250,7 @@ export default function App() {
         );
         if (res.state) {
           setSpotifyPlayerState(res.state);
+          spotifyPlayerStateRef.current = res.state;
         }
         if (!opts.silent && res.applied?.length) {
           notify(`Spotify actualizado: ${res.applied.join(', ')}.`);
@@ -235,9 +266,57 @@ export default function App() {
     [notify],
   );
 
+  const handleChangeCaptureSourceMode = useCallback(
+    async (mode: CaptureSourceMode) => {
+      setCaptureSourceMode(mode);
+      captureSourceModeRef.current = mode;
+
+      if (!isQueueRunningRef.current && tabAudioStreamRef.current) {
+        tabAudioStreamRef.current.getTracks().forEach((t) => t.stop());
+        tabAudioStreamRef.current = null;
+        setHasActiveTabStream(false);
+        setLocalAudioSuppressed(null);
+      }
+
+      if (!authStatus.connected) return;
+
+      if (mode === 'desktop') {
+        const snapshot = await refreshSpotifyPlayerState();
+        const pcDevice = resolveDesktopDevice(snapshot);
+        if (pcDevice) {
+          await configureSpotifyPlayer({
+            deviceId: pcDevice.id,
+            transfer: true,
+            silent: true,
+          });
+          notify(
+            `Origen cambiado a App Spotify PC (${pcDevice.name}). Al bajar, comparte Toda la pantalla + Audio del sistema.`,
+          );
+        } else {
+          notify(
+            'Modo App Spotify PC activado. Abre Spotify en tu PC (reproduce 1 segundo) y pulsa Actualizar.',
+          );
+        }
+      } else if (sdkRef.current.deviceId) {
+        await configureSpotifyPlayer({
+          deviceId: sdkRef.current.deviceId,
+          transfer: true,
+          silent: true,
+        });
+        notify('Origen cambiado al reproductor web integrado (captura silenciosa).');
+      }
+    },
+    [authStatus.connected, configureSpotifyPlayer, notify, refreshSpotifyPlayerState, resolveDesktopDevice],
+  );
+
   const applyOptimalSpotifyProfile = useCallback(
     async (silent = false) => {
-      const targetDeviceId = sdkRef.current.deviceId || undefined;
+      let targetDeviceId = sdkRef.current.deviceId || undefined;
+      if (captureSourceModeRef.current === 'desktop') {
+        const snapshot = await refreshSpotifyPlayerState();
+        const pcDevice = resolveDesktopDevice(snapshot);
+        targetDeviceId = pcDevice?.id || undefined;
+      }
       await configureSpotifyPlayer({
         deviceId: targetDeviceId,
         volumePercent: 100,
@@ -248,7 +327,7 @@ export default function App() {
       });
       setSpotifyAutoConfigured(true);
     },
-    [configureSpotifyPlayer],
+    [configureSpotifyPlayer, refreshSpotifyPlayerState, resolveDesktopDevice],
   );
 
   useEffect(() => {
@@ -361,14 +440,28 @@ export default function App() {
     }
   };
 
-  const triggerDeviceDownload = (track: LibraryTrack) => {
-    const a = document.createElement('a');
-    a.href = `/api/library/${track.id}/download`;
-    a.download = track.fileName;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-  };
+  const triggerDeviceDownload = useCallback(
+    async (track: LibraryTrack) => {
+      try {
+        await downloadLibraryTrack(track);
+      } catch (err: any) {
+        notify(err?.message || `No se pudo descargar ${track.fileName}.`, true);
+      }
+    },
+    [notify],
+  );
+
+  const handleExportZip = useCallback(
+    async (folder: string | null) => {
+      try {
+        await downloadLibraryZip(folder);
+        notify('Archivo ZIP exportado correctamente.');
+      } catch (err: any) {
+        notify(err?.message || 'Error al exportar biblioteca en ZIP.', true);
+      }
+    },
+    [notify],
+  );
 
   const updateQueueItem = (queueId: string, patch: Partial<DownloadQueueItem>) => {
     setQueue((prev) =>
@@ -382,7 +475,8 @@ export default function App() {
       return existing;
     }
 
-    const capture = await requestCleanAudioCaptureStream(silentCaptureRef.current);
+    const mode = captureSourceModeRef.current;
+    const capture = await requestCleanAudioCaptureStream(silentCaptureRef.current, mode);
     capture.audioTrack.onended = () => {
       tabAudioStreamRef.current = null;
       setHasActiveTabStream(false);
@@ -392,10 +486,12 @@ export default function App() {
     setHasActiveTabStream(true);
     setLocalAudioSuppressed(capture.localAudioSuppressed);
 
-    if (silentCaptureRef.current && !capture.localAudioSuppressed) {
+    if (mode === 'sdk' && silentCaptureRef.current && !capture.localAudioSuppressed) {
       notify(
         'Audio conectado. Para silenciar los altavoces automáticamente al capturar, elige "Sonora MP3 / Esta pestaña" en el selector.',
       );
+    } else if (mode === 'desktop') {
+      notify('Audio del sistema conectado. Capturando directamente desde Spotify Desktop PC.');
     }
     return capture.stream;
   };
@@ -428,14 +524,17 @@ export default function App() {
   const captureFullTrackViaPremium = async (
     item: DownloadQueueItem,
     stream: MediaStream,
+    overrideDeviceId?: string,
   ): Promise<RecordedAudioOutput> => {
     const recorder = await createLosslessStreamRecorder(stream);
     activeRecorderRef.current = recorder;
+    activeCaptureDeviceIdRef.current = overrideDeviceId || null;
 
     try {
-      await sdkRef.current.playTrackUri(item.track.id);
+      await sdkRef.current.playTrackUri(item.track.id, overrideDeviceId);
     } catch (err) {
       activeRecorderRef.current = null;
+      activeCaptureDeviceIdRef.current = null;
       await recorder.stop().catch(() => {});
       throw err;
     }
@@ -472,7 +571,8 @@ export default function App() {
       };
     });
 
-    await sdkRef.current.pausePlayback();
+    await sdkRef.current.pausePlayback(overrideDeviceId);
+    activeCaptureDeviceIdRef.current = null;
     const output = await recorder.stop();
     activeRecorderRef.current = null;
     return output;
@@ -491,7 +591,27 @@ export default function App() {
         const nextItem = queueRef.current.find((q) => q.status === 'waiting');
         if (!nextItem) break;
 
-        const usePremiumCapture = isPremiumRef.current && sdkRef.current.ready;
+        const isDesktopMode = captureSourceModeRef.current === 'desktop';
+        let desktopDevice = isDesktopMode ? resolveDesktopDevice() : null;
+        if (isDesktopMode && isPremiumRef.current && !desktopDevice) {
+          const freshState = await refreshSpotifyPlayerState();
+          desktopDevice = resolveDesktopDevice(freshState);
+        }
+
+        const usePremiumCapture =
+          isPremiumRef.current &&
+          (isDesktopMode ? Boolean(desktopDevice?.id) : sdkRef.current.ready);
+
+        if (isDesktopMode && isPremiumRef.current && !desktopDevice) {
+          const msg =
+            'No se detectó la app de Spotify en tu PC. Ábrela, pulsa play 1 segundo o haz clic en Actualizar en Parámetros de Spotify.';
+          updateQueueItem(nextItem.queueId, {
+            status: 'error',
+            error: msg,
+          });
+          notify(msg, true);
+          break;
+        }
 
         if (usePremiumCapture) {
           try {
@@ -502,10 +622,16 @@ export default function App() {
               status: 'capturing',
               elapsedSec: 0,
               progress: 0,
-              modeLabel: `Completa Premium (${getPresetMeta(audioPresetRef.current).shortLabel})`,
+              modeLabel: isDesktopMode
+                ? `App Spotify PC (${getPresetMeta(audioPresetRef.current).shortLabel})`
+                : `Completa Premium (${getPresetMeta(audioPresetRef.current).shortLabel})`,
             });
 
-            const recordedAudio = await captureFullTrackViaPremium(nextItem, premiumAudioStream);
+            const recordedAudio = await captureFullTrackViaPremium(
+              nextItem,
+              premiumAudioStream,
+              isDesktopMode ? desktopDevice?.id : undefined,
+            );
             if (stopRequestedRef.current) {
               updateQueueItem(nextItem.queueId, {
                 status: 'waiting',
@@ -639,24 +765,36 @@ export default function App() {
       await activeRecorderRef.current.stop().catch(() => {});
       activeRecorderRef.current = null;
     }
-    await sdk.pausePlayback();
+    const pauseDevice =
+      activeCaptureDeviceIdRef.current ||
+      (captureSourceModeRef.current === 'desktop' ? resolveDesktopDevice()?.id : undefined);
+    activeCaptureDeviceIdRef.current = null;
+    await sdk.pausePlayback(pauseDevice);
     isQueueRunningRef.current = false;
     setIsQueueRunning(false);
   };
 
-  const createQueueItem = (track: SpotifyTrackItem): DownloadQueueItem => ({
-    queueId: `${track.id}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-    track,
-    status: 'waiting',
-    progress: 0,
-    elapsedSec: 0,
-    modeLabel:
-      isPremium && sdk.ready
-        ? `Completa Premium (${getPresetMeta(audioPreset).shortLabel})`
-        : track.previewUrl
-          ? `Preview 30s (${getPresetMeta(audioPreset).shortLabel})`
-          : 'Requiere Spotify Premium',
-  });
+  const createQueueItem = (track: SpotifyTrackItem): DownloadQueueItem => {
+    const presetLabel = getPresetMeta(audioPreset).shortLabel;
+    const pcDevice = captureSourceMode === 'desktop' ? resolveDesktopDevice() : null;
+    return {
+      queueId: `${track.id}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      track,
+      status: 'waiting',
+      progress: 0,
+      elapsedSec: 0,
+      modeLabel:
+        isPremium && captureSourceMode === 'desktop'
+          ? pcDevice
+            ? `App Spotify PC (${presetLabel})`
+            : `App Spotify PC (${presetLabel})`
+          : isPremium && sdk.ready
+            ? `Completa Premium (${presetLabel})`
+            : track.previewUrl
+              ? `Preview 30s (${presetLabel})`
+              : 'Requiere Spotify Premium',
+    };
+  };
 
   const handleAddToQueue = (track: SpotifyTrackItem) => {
     if (queueRef.current.some((q) => q.track.id === track.id && q.status === 'waiting')) {
@@ -668,7 +806,9 @@ export default function App() {
   };
 
   const handleDownloadTrackNow = (track: SpotifyTrackItem) => {
-    sdk.activatePlayer();
+    if (captureSourceModeRef.current === 'sdk') {
+      sdk.activatePlayer();
+    }
     const newItem = createQueueItem(track);
     setQueue((prev) => {
       const filtered = prev.filter(
@@ -696,7 +836,7 @@ export default function App() {
   };
 
   const handleDownloadCollectionAll = (tracks: SpotifyTrackItem[], startNow: boolean) => {
-    if (startNow) sdk.activatePlayer();
+    if (startNow && captureSourceModeRef.current === 'sdk') sdk.activatePlayer();
     const existingIds = new Set(
       queueRef.current
         .filter((q) => q.status === 'waiting' || q.status === 'capturing' || q.status === 'encoding')
@@ -1041,6 +1181,8 @@ export default function App() {
                   onChangePreset={setAudioPreset}
                   dynamicsMode={dynamicsMode}
                   onChangeDynamicsMode={setDynamicsMode}
+                  captureSourceMode={captureSourceMode}
+                  onChangeCaptureSourceMode={handleChangeCaptureSourceMode}
                   organizationMode={organizationMode}
                   spotifyConnected={authStatus.connected}
                   isPremium={isPremium}
@@ -1050,7 +1192,9 @@ export default function App() {
                   loadingPlayerState={loadingPlayerState}
                   applyingSpotifyParams={applyingSpotifyParams}
                   spotifyAutoConfigured={spotifyAutoConfigured}
-                  onRefreshPlayerState={refreshSpotifyPlayerState}
+                  onRefreshPlayerState={async () => {
+                    await refreshSpotifyPlayerState();
+                  }}
                   onConfigurePlayer={configureSpotifyPlayer}
                   onApplyOptimalProfile={() => applyOptimalSpotifyProfile(false)}
                   onConnectSpotify={handleConnectSpotify}
@@ -1078,13 +1222,18 @@ export default function App() {
                   onToggleAutoDownload={() => setAutoDownloadToDevice((v) => !v)}
                   audioPreset={audioPreset}
                   onChangePreset={setAudioPreset}
+                  captureSourceMode={captureSourceMode}
+                  onChangeCaptureSourceMode={handleChangeCaptureSourceMode}
+                  desktopDeviceName={resolveDesktopDevice(spotifyPlayerState)?.name || null}
                   spotifyConnected={authStatus.connected}
                   isPremium={isPremium}
                   sdkReady={sdk.ready}
                   sdkError={sdk.error}
                   onConnectSpotify={handleConnectSpotify}
                   onStartQueue={() => {
-                    sdk.activatePlayer();
+                    if (captureSourceModeRef.current === 'sdk') {
+                      sdk.activatePlayer();
+                    }
                     processQueueLoop();
                   }}
                   onStopQueue={stopQueue}
@@ -1107,6 +1256,7 @@ export default function App() {
                     )
                   }
                   onPlayLibraryTrack={handlePlayLibraryTrack}
+                  onDownloadTrack={triggerDeviceDownload}
                   onEditId3={setEditingTrack}
                   onGoExplore={() => setActiveView('explore')}
                 />
@@ -1122,6 +1272,8 @@ export default function App() {
                   onPlayTrack={handlePlayLibraryTrack}
                   activeTrackId={currentTrack?.id}
                   onEditId3={setEditingTrack}
+                  onDownloadTrack={triggerDeviceDownload}
+                  onExportZip={handleExportZip}
                   onDeleteTrack={handleDeleteTrack}
                   onGoExplore={() => setActiveView('explore')}
                 />
@@ -1151,6 +1303,7 @@ export default function App() {
         hasNext={currentTrackIndex >= 0 && currentTrackIndex < playQueue.length - 1}
         hasPrev={currentTrackIndex > 0}
         onEditId3={(tr) => setEditingTrack(tr)}
+        onDownloadTrack={triggerDeviceDownload}
       />
 
       {/* Slide-over ID3 Editor */}

@@ -13,7 +13,13 @@ import {
   VolumeX,
   X,
 } from 'lucide-react';
-import type {AudioPreset, DownloadQueueItem, LibraryTrack} from '../types';
+import {useState} from 'react';
+import type {
+  AudioPreset,
+  CaptureSourceMode,
+  DownloadQueueItem,
+  LibraryTrack,
+} from '../types';
 import {
   AUDIO_PRESETS,
   formatDurationMs,
@@ -34,6 +40,9 @@ interface QueueExplorerProps {
   onToggleAutoDownload: () => void;
   audioPreset: AudioPreset;
   onChangePreset: (p: AudioPreset) => void;
+  captureSourceMode: CaptureSourceMode;
+  onChangeCaptureSourceMode: (mode: CaptureSourceMode) => void;
+  desktopDeviceName: string | null;
   spotifyConnected: boolean;
   isPremium: boolean;
   sdkReady: boolean;
@@ -45,6 +54,7 @@ interface QueueExplorerProps {
   onMoveUp: (queueId: string) => void;
   onClearCompleted: () => void;
   onPlayLibraryTrack: (track: LibraryTrack) => void;
+  onDownloadTrack: (track: LibraryTrack) => Promise<void>;
   onEditId3: (track: LibraryTrack) => void;
   onGoExplore: () => void;
 }
@@ -60,6 +70,9 @@ export function QueueExplorer({
   onToggleAutoDownload,
   audioPreset,
   onChangePreset,
+  captureSourceMode,
+  onChangeCaptureSourceMode,
+  desktopDeviceName,
   spotifyConnected,
   isPremium,
   sdkReady,
@@ -71,9 +84,11 @@ export function QueueExplorer({
   onMoveUp,
   onClearCompleted,
   onPlayLibraryTrack,
+  onDownloadTrack,
   onEditId3,
   onGoExplore,
 }: QueueExplorerProps) {
+  const [downloadingId, setDownloadingId] = useState<string | null>(null);
   const waitingCount = queue.filter((q) => q.status === 'waiting').length;
   const activeCount = queue.filter(
     (q) => q.status === 'capturing' || q.status === 'encoding',
@@ -89,15 +104,19 @@ export function QueueExplorer({
           <div className="min-w-0">
             <p
               className={`text-xs font-medium ${
-                sdkError ? 'text-amber-400' : 'text-[#1DB954]'
+                sdkError && captureSourceMode === 'sdk' ? 'text-amber-400' : 'text-[#1DB954]'
               }`}
             >
               {spotifyConnected && isPremium
-                ? sdkReady
-                  ? `Reproductor web Premium integrado activo · Salida: ${presetMeta.detailLabel}`
-                  : sdkError
-                    ? `Reproductor DRM bloqueado o pendiente (${sdkError}) · Abre la app en una pestaña nueva del navegador`
-                    : 'Spotify Premium conectado · Inicializando reproductor web integrado...'
+                ? captureSourceMode === 'desktop'
+                  ? desktopDeviceName
+                    ? `Modo App Spotify PC (${desktopDeviceName}) · Salida: ${presetMeta.detailLabel}`
+                    : 'Modo App Spotify PC activo · Abre Spotify Desktop en tu PC y pulsa Actualizar'
+                  : sdkReady
+                    ? `Reproductor web Premium integrado activo · Salida: ${presetMeta.detailLabel}`
+                    : sdkError
+                      ? `Reproductor DRM bloqueado o pendiente (${sdkError}) · Abre la app en una pestaña nueva del navegador`
+                      : 'Spotify Premium conectado · Inicializando reproductor web integrado...'
                 : spotifyConnected
                   ? 'Cuenta gratuita detectada · Se requiere Spotify Premium para pista completa HD'
                   : 'Sin sesión Spotify · Conversión directa de streams disponibles o archivos locales'}
@@ -122,21 +141,23 @@ export function QueueExplorer({
               </button>
             )}
 
-            <button
-              type="button"
-              onClick={onToggleSilentCapture}
-              className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-none text-xs font-medium border-2 transition-colors whitespace-nowrap ${
-                silentCapture
-                  ? 'bg-[#1DB954]/15 border-[#1DB954]/60 text-[#1DB954]'
-                  : 'bg-[#121212] border-white/20 text-neutral-400 hover:text-white'
-              }`}
-              title="Silencia automáticamente los altavoces mientras captura el audio digital directo"
-            >
-              {silentCapture ? <VolumeX size={13} /> : <Volume2 size={13} />}
-              <span>
-                {silentCapture ? 'Silencio al bajar: Activado' : 'Silencio al bajar: Desactivado'}
-              </span>
-            </button>
+            {captureSourceMode === 'sdk' && (
+              <button
+                type="button"
+                onClick={onToggleSilentCapture}
+                className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-none text-xs font-medium border-2 transition-colors whitespace-nowrap ${
+                  silentCapture
+                    ? 'bg-[#1DB954]/15 border-[#1DB954]/60 text-[#1DB954]'
+                    : 'bg-[#121212] border-white/20 text-neutral-400 hover:text-white'
+                }`}
+                title="Silencia automáticamente los altavoces mientras captura el audio digital directo"
+              >
+                {silentCapture ? <VolumeX size={13} /> : <Volume2 size={13} />}
+                <span>
+                  {silentCapture ? 'Silencio al bajar: Activado' : 'Silencio al bajar: Desactivado'}
+                </span>
+              </button>
+            )}
 
             <button
               type="button"
@@ -189,11 +210,40 @@ export function QueueExplorer({
           </div>
         </div>
 
-        {/* Output Format Switcher (MP3 vs M4A HD / Lossless) */}
+        {/* Source & Output Format Switcher */}
         <div className="pt-3 border-t-2 border-white/10 flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-2 text-xs text-neutral-400">
-            <span>Formato y calidad de salida:</span>
+          <div
+            className="flex flex-wrap items-center bg-[#121212] p-1 rounded-none border-2 border-white/20 gap-1"
+            role="group"
+            aria-label="Origen de captura en lista de espera"
+          >
+            <span className="px-2 text-[11px] font-mono text-neutral-400">Origen:</span>
+            <button
+              type="button"
+              disabled={isQueueRunning}
+              onClick={() => onChangeCaptureSourceMode('sdk')}
+              className={`px-2.5 py-1 rounded-none text-xs font-mono font-medium transition-colors whitespace-nowrap border disabled:opacity-50 ${
+                captureSourceMode === 'sdk'
+                  ? 'bg-[#242424] text-[#1DB954] border-[#1DB954]'
+                  : 'text-neutral-400 hover:text-white border-transparent'
+              }`}
+            >
+              Web SDK (Silencioso)
+            </button>
+            <button
+              type="button"
+              disabled={isQueueRunning}
+              onClick={() => onChangeCaptureSourceMode('desktop')}
+              className={`px-2.5 py-1 rounded-none text-xs font-mono font-medium transition-colors whitespace-nowrap border disabled:opacity-50 ${
+                captureSourceMode === 'desktop'
+                  ? 'bg-[#242424] text-[#1DB954] border-[#1DB954]'
+                  : 'text-neutral-400 hover:text-white border-transparent'
+              }`}
+            >
+              App Spotify PC
+            </button>
           </div>
+
           <div
             className="flex flex-wrap items-center bg-[#121212] p-1 rounded-none border-2 border-white/20 gap-1"
             role="group"
@@ -217,22 +267,39 @@ export function QueueExplorer({
         </div>
       </section>
 
-      {/* Clean Silent Capture Guidance (works in installed PC PWA as well as browser) */}
+      {/* Clean Capture Guidance */}
       {spotifyConnected && isPremium && (
         <div className="bg-[#181818] border-2 border-white/15 rounded-none px-5 py-3.5 text-xs text-neutral-300 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
           <div className="flex items-start gap-2.5">
-            <VolumeX size={15} className="text-[#1DB954] shrink-0 mt-0.5" />
-            <span>
-              <strong>Captura limpia en silencio (por defecto):</strong> Al iniciar la cola,
-              selecciona <strong>Sonora MP3 / Esta pestaña</strong> y marca{' '}
-              <strong>Compartir audio</strong>. El audio digital interno se grabará directo a 48 kHz
-              sin micrófono ni ecos, y tus altavoces quedarán silenciados automáticamente
-              (también en la aplicación instalada de PC).
-            </span>
+            {captureSourceMode === 'desktop' ? (
+              <Volume2 size={15} className="text-[#1DB954] shrink-0 mt-0.5" />
+            ) : (
+              <VolumeX size={15} className="text-[#1DB954] shrink-0 mt-0.5" />
+            )}
+            {captureSourceMode === 'desktop' ? (
+              <span>
+                <strong>Modo App Spotify PC activo:</strong> al iniciar la cola, Sonora enviará la
+                reproducción a tu app de Spotify instalada en el PC y te pedirá compartir{' '}
+                <strong>Toda la pantalla</strong> marcando{' '}
+                <strong>Compartir audio del sistema</strong> (captura el audio general del equipo a
+                48 kHz; no silencia los altavoces).
+              </span>
+            ) : (
+              <span>
+                <strong>Captura limpia en silencio (por defecto):</strong> Al iniciar la cola,
+                selecciona <strong>Sonora MP3 / Esta pestaña</strong> y marca{' '}
+                <strong>Compartir audio</strong>. El audio digital interno se grabará directo a 48
+                kHz sin micrófono ni ecos, y tus altavoces quedarán silenciados automáticamente.
+              </span>
+            )}
           </div>
           {hasActiveTabStream && (
             <span className="font-mono text-[#1DB954] shrink-0">
-              {localAudioSuppressed ? 'Flujo HD limpio (silenciado)' : 'Flujo HD conectado'}
+              {captureSourceMode === 'desktop'
+                ? 'Audio del sistema conectado'
+                : localAudioSuppressed
+                  ? 'Flujo HD limpio (silenciado)'
+                  : 'Flujo HD conectado'}
             </span>
           )}
         </div>
@@ -378,15 +445,31 @@ export function QueueExplorer({
                       >
                         <Tag size={14} />
                       </button>
-                      <a
-                        href={`/api/library/${item.libraryTrack.id}/download`}
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-none bg-[#1DB954] hover:bg-[#1ED760] text-black text-xs font-bold transition-colors whitespace-nowrap"
+                      <button
+                        type="button"
+                        disabled={downloadingId === item.libraryTrack.id}
+                        onClick={async () => {
+                          const tr = item.libraryTrack!;
+                          setDownloadingId(tr.id);
+                          try {
+                            await onDownloadTrack(tr);
+                          } finally {
+                            setDownloadingId((curr) => (curr === tr.id ? null : curr));
+                          }
+                        }}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-none bg-[#1DB954] hover:bg-[#1ED760] disabled:opacity-50 text-black text-xs font-bold transition-colors whitespace-nowrap"
                       >
-                        <Download size={13} />
+                        {downloadingId === item.libraryTrack.id ? (
+                          <Loader2 size={13} className="animate-spin" />
+                        ) : (
+                          <Download size={13} />
+                        )}
                         <span>
-                          Descargar .{item.libraryTrack.outputFormat === 'm4a' ? 'm4a' : 'mp3'}
+                          {downloadingId === item.libraryTrack.id
+                            ? 'Bajando...'
+                            : `Descargar .${item.libraryTrack.outputFormat}`}
                         </span>
-                      </a>
+                      </button>
                     </>
                   )}
 

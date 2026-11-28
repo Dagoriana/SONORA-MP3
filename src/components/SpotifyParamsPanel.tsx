@@ -1,12 +1,14 @@
-import {RefreshCw, Sliders, Volume2} from 'lucide-react';
+import {Monitor, Radio, RefreshCw, Sliders, Volume2} from 'lucide-react';
 import {useState} from 'react';
-import type {DynamicsMode, SpotifyPlayerState} from '../types';
+import type {CaptureSourceMode, DynamicsMode, SpotifyPlayerState} from '../types';
 
 interface SpotifyParamsPanelProps {
   spotifyConnected: boolean;
   isPremium: boolean;
   sdkReady: boolean;
   sdkDeviceId: string | null;
+  captureSourceMode: CaptureSourceMode;
+  onChangeCaptureSourceMode: (mode: CaptureSourceMode) => void;
   playerState: SpotifyPlayerState | null;
   loadingState: boolean;
   applyingParams: boolean;
@@ -29,6 +31,8 @@ export function SpotifyParamsPanel({
   isPremium,
   sdkReady,
   sdkDeviceId,
+  captureSourceMode,
+  onChangeCaptureSourceMode,
   playerState,
   loadingState,
   applyingParams,
@@ -42,6 +46,7 @@ export function SpotifyParamsPanel({
   const [expanded, setExpanded] = useState(true);
   const activeDevice = playerState?.activeDevice || null;
   const devices = playerState?.devices || [];
+  const desktopDevices = devices.filter((d) => d.id !== sdkDeviceId);
   const currentVolume = activeDevice?.volumePercent ?? 100;
   const [draftVolume, setDraftVolume] = useState<number | null>(null);
   const shownVolume = draftVolume ?? currentVolume;
@@ -58,9 +63,11 @@ export function SpotifyParamsPanel({
               PARÁMETROS DE SPOTIFY Y RANGO SONORO
             </h2>
             <p className="text-[11px] font-mono text-neutral-400 truncate">
-              {autoConfigured
-                ? '[AUTO] Volumen 100% · Aleatorio OFF · Repetir OFF'
-                : 'Configura salida de Spotify Connect y rango dinámico'}
+              {captureSourceMode === 'desktop'
+                ? '[MODO PC] Reproducción desde App Spotify Desktop + Audio del sistema'
+                : autoConfigured
+                  ? '[AUTO] Volumen 100% · Aleatorio OFF · Repetir OFF'
+                  : 'Configura salida de Spotify Connect y rango dinámico'}
             </p>
           </div>
         </div>
@@ -99,6 +106,60 @@ export function SpotifyParamsPanel({
 
       {expanded && (
         <div className="p-4 sm:p-5 space-y-4">
+          {/* Capture Source Selector: Integrated Web SDK vs Installed Spotify Desktop App */}
+          <div className="bg-[#121212] border border-white/15 rounded-none p-3 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+            <div className="space-y-0.5 min-w-0">
+              <div className="flex items-center gap-2">
+                <span className="text-[11px] font-mono text-[#1DB954] font-semibold">
+                  ORIGEN DE CAPTURA DE AUDIO
+                </span>
+                <span className="text-[11px] font-mono text-neutral-500">
+                  {captureSourceMode === 'desktop'
+                    ? desktopDevices.length > 0
+                      ? `[PC DETECTADA: ${desktopDevices[0].name}]`
+                      : '[ABRE SPOTIFY EN TU PC Y PULSA ACTUALIZAR]'
+                    : '[REPRODUCTOR INTEGRADO EN PESTAÑA]'}
+                </span>
+              </div>
+              <p className="text-[11px] text-neutral-400">
+                {captureSourceMode === 'desktop'
+                  ? 'Usa tu app de Spotify instalada en el PC (calidad Muy alta) capturando el audio del sistema.'
+                  : 'Reproduce dentro de esta pestaña con silencio automático en altavoces (recomendado para grabar sin sonido ambiente).'}
+              </p>
+            </div>
+
+            <div
+              className="flex flex-wrap items-center gap-1.5 shrink-0"
+              role="group"
+              aria-label="Modo de origen de captura"
+            >
+              <button
+                type="button"
+                onClick={() => onChangeCaptureSourceMode('sdk')}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-none border text-xs font-mono transition-colors whitespace-nowrap ${
+                  captureSourceMode === 'sdk'
+                    ? 'bg-[#242424] border-[#1DB954] text-[#1DB954] font-bold'
+                    : 'bg-[#181818] border-white/20 text-neutral-400 hover:text-white'
+                }`}
+              >
+                <Radio size={12} />
+                <span>Web SDK (Silencioso)</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => onChangeCaptureSourceMode('desktop')}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-none border text-xs font-mono transition-colors whitespace-nowrap ${
+                  captureSourceMode === 'desktop'
+                    ? 'bg-[#242424] border-[#1DB954] text-[#1DB954] font-bold'
+                    : 'bg-[#181818] border-white/20 text-neutral-400 hover:text-white'
+                }`}
+              >
+                <Monitor size={12} />
+                <span>App Spotify PC</span>
+              </button>
+            </div>
+          </div>
+
           <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-3">
             {/* 1. Active Spotify Connect Device */}
             <div className="bg-[#121212] border border-white/15 rounded-none p-3 space-y-2">
@@ -107,7 +168,15 @@ export function SpotifyParamsPanel({
                   DISPOSITIVO SPOTIFY
                 </span>
                 <span className="text-[11px] font-mono text-neutral-500">
-                  {sdkReady ? 'SDK LISTO' : isPremium ? 'CONECTADO' : 'FREE'}
+                  {captureSourceMode === 'desktop'
+                    ? desktopDevices.length > 0
+                      ? 'PC LISTA'
+                      : 'SIN PC'
+                    : sdkReady
+                      ? 'SDK LISTO'
+                      : isPremium
+                        ? 'CONECTADO'
+                        : 'FREE'}
                 </span>
               </div>
               <select
@@ -277,14 +346,27 @@ export function SpotifyParamsPanel({
             </div>
           </div>
 
-          <p className="text-[11px] text-neutral-400 leading-relaxed">
-            <span className="text-[#1DB954] font-semibold">Nota técnica:</span> El reproductor web
-            integrado (Web Playback SDK) ya entrega el flujo Premium sin limitador de normalización
-            al 100% en 24 bits. Si capturas manualmente desde la app de escritorio de Spotify,
-            desactiva <span className="text-white">Normalizar el volumen</span> y fija{' '}
-            <span className="text-white">Calidad de streaming: Muy alta</span> dentro de Spotify
-            Desktop (Spotify no permite modificar preferencias locales de escritorio por API).
-          </p>
+          {captureSourceMode === 'desktop' ? (
+            <p className="text-[11px] text-neutral-300 leading-relaxed border-l-2 border-[#1DB954] pl-3">
+              <span className="text-[#1DB954] font-semibold">Modo App Spotify PC:</span>{' '}
+              1) En Spotify PC fija <span className="text-white">Calidad de streaming: Muy alta</span>{' '}
+              (320 kbps; <span className="text-amber-300">«Alta» es solo 160 kbps y corta en 15 kHz, peor que la web</span>),
+              desactiva <span className="text-white">Ajustar calidad automáticamente</span> y{' '}
+              <span className="text-white">Normalizar el volumen</span> (si ya habías reproducido la
+              canción antes, borra la caché en Spotify). 2) En Windows desactiva mejoras de audio/DSP
+              y usa 48 kHz. 3) Al iniciar la bajada, elige{' '}
+              <span className="text-white">Toda la pantalla</span> +{' '}
+              <span className="text-white">Compartir audio del sistema</span>.
+            </p>
+          ) : (
+            <p className="text-[11px] text-neutral-400 leading-relaxed">
+              <span className="text-[#1DB954] font-semibold">Nota técnica:</span> El reproductor web
+              integrado (Web Playback SDK) entrega el flujo Premium sin limitador de normalización al
+              100% en 24 bits y permite silenciar tus altavoces automáticamente al grabar. Si
+              prefieres usar la app instalada en tu computadora, cambia el origen arriba a{' '}
+              <span className="text-white">App Spotify PC</span>.
+            </p>
+          )}
         </div>
       )}
     </section>

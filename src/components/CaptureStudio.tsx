@@ -11,6 +11,7 @@ import {
 import {useEffect, useRef, useState} from 'react';
 import type {
   AudioPreset,
+  CaptureSourceMode,
   DynamicsMode,
   LibraryTrack,
   OrganizationMode,
@@ -37,6 +38,8 @@ interface CaptureStudioProps {
   audioPreset: AudioPreset;
   onChangePreset: (p: AudioPreset) => void;
   dynamicsMode?: DynamicsMode;
+  captureSourceMode?: CaptureSourceMode;
+  onChangeCaptureSourceMode?: (mode: CaptureSourceMode) => void;
   organizationMode: OrganizationMode;
   spotifyConnected: boolean;
   onTrackConverted: (track: LibraryTrack) => void;
@@ -50,6 +53,8 @@ export function CaptureStudio({
   audioPreset,
   onChangePreset,
   dynamicsMode = 'original',
+  captureSourceMode = 'sdk',
+  onChangeCaptureSourceMode,
   organizationMode,
   spotifyConnected,
   onTrackConverted,
@@ -255,7 +260,7 @@ export function CaptureStudio({
 
   const startTabCapture = async () => {
     try {
-      const capture = await requestCleanAudioCaptureStream(silentCapture);
+      const capture = await requestCleanAudioCaptureStream(silentCapture, captureSourceMode);
       const audioStream = capture.stream;
       const audioTracks = [capture.audioTrack];
       streamRef.current = audioStream;
@@ -444,6 +449,38 @@ export function CaptureStudio({
 
         {/* Format Selector & Capture Controls */}
         <div className="flex flex-col items-stretch sm:items-end gap-2.5 shrink-0">
+          {onChangeCaptureSourceMode && (
+            <div
+              className="flex flex-wrap items-center bg-[#121212] p-1 rounded-none border-2 border-white/20 gap-1"
+              role="group"
+              aria-label="Origen de captura: Web o App PC"
+            >
+              <span className="px-2 text-[11px] font-mono text-neutral-400">Origen:</span>
+              <button
+                type="button"
+                onClick={() => onChangeCaptureSourceMode('sdk')}
+                className={`px-2.5 py-1 rounded-none text-xs font-mono font-medium transition-colors whitespace-nowrap border ${
+                  captureSourceMode === 'sdk'
+                    ? 'bg-[#242424] text-[#1DB954] border-[#1DB954]'
+                    : 'text-neutral-400 hover:text-white border-transparent'
+                }`}
+              >
+                Web (Silencioso)
+              </button>
+              <button
+                type="button"
+                onClick={() => onChangeCaptureSourceMode('desktop')}
+                className={`px-2.5 py-1 rounded-none text-xs font-mono font-medium transition-colors whitespace-nowrap border ${
+                  captureSourceMode === 'desktop'
+                    ? 'bg-[#242424] text-[#1DB954] border-[#1DB954]'
+                    : 'text-neutral-400 hover:text-white border-transparent'
+                }`}
+              >
+                App Spotify PC
+              </button>
+            </div>
+          )}
+
           {/* Format & Quality Selector (MP3 & M4A HD / Lossless) */}
           <div
             className="flex flex-wrap items-center bg-[#121212] p-1 rounded-none border-2 border-white/20 gap-1"
@@ -488,19 +525,21 @@ export function CaptureStudio({
             </div>
           ) : (
             <div className="flex flex-wrap items-center justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => setSilentCapture((v) => !v)}
-                className={`inline-flex items-center gap-1.5 px-3 py-2.5 rounded-none border-2 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
-                  silentCapture
-                    ? 'bg-[#1DB954]/15 border-[#1DB954]/60 text-[#1DB954]'
-                    : 'bg-[#121212] border-white/20 text-neutral-400 hover:text-white'
-                }`}
-                title="Silencia los altavoces automáticamente mientras graba el audio directo y limpio"
-              >
-                {silentCapture ? <VolumeX size={14} /> : <Volume2 size={14} />}
-                <span>{silentCapture ? 'Silencio: Activado' : 'Silencio: Desactivado'}</span>
-              </button>
+              {captureSourceMode === 'sdk' && (
+                <button
+                  type="button"
+                  onClick={() => setSilentCapture((v) => !v)}
+                  className={`inline-flex items-center gap-1.5 px-3 py-2.5 rounded-none border-2 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                    silentCapture
+                      ? 'bg-[#1DB954]/15 border-[#1DB954]/60 text-[#1DB954]'
+                      : 'bg-[#121212] border-white/20 text-neutral-400 hover:text-white'
+                  }`}
+                  title="Silencia los altavoces automáticamente mientras graba el audio directo y limpio"
+                >
+                  {silentCapture ? <VolumeX size={14} /> : <Volume2 size={14} />}
+                  <span>{silentCapture ? 'Silencio: Activado' : 'Silencio: Desactivado'}</span>
+                </button>
+              )}
 
               <button
                 type="button"
@@ -553,14 +592,24 @@ export function CaptureStudio({
         </div>
       </div>
 
-      {/* Subtle status & silent capture guidance */}
+      {/* Subtle status & capture guidance */}
       <div className="mt-3 pt-3 border-t-2 border-white/10 flex flex-wrap items-center justify-between gap-2 text-xs text-neutral-500">
-        <span>
-          <span className="text-neutral-300 font-medium">Modo silencio activo por defecto:</span>{' '}
-          al compartir <span className="text-neutral-300">Sonora MP3 / Esta pestaña</span> con audio,
-          la aplicación silencia automáticamente los altavoces y captura la señal digital limpia
-          a 48 kHz (también en la app de PC). También puedes arrastrar archivos FLAC/WAV aquí.
-        </span>
+        {captureSourceMode === 'desktop' ? (
+          <span>
+            <span className="text-[#1DB954] font-medium">Modo App Spotify PC:</span> al pulsar{' '}
+            <span className="text-neutral-300">Capturar audio HD</span>, selecciona{' '}
+            <span className="text-neutral-300">Toda la pantalla</span> y activa{' '}
+            <span className="text-neutral-300">Compartir audio del sistema</span> para grabar el
+            sonido de tu app instalada de Spotify a 48 kHz (sin silenciar altavoces).
+          </span>
+        ) : (
+          <span>
+            <span className="text-neutral-300 font-medium">Modo silencio activo por defecto:</span>{' '}
+            al compartir <span className="text-neutral-300">Sonora MP3 / Esta pestaña</span> con
+            audio, la aplicación silencia automáticamente los altavoces y captura la señal digital
+            limpia a 48 kHz. También puedes arrastrar archivos FLAC/WAV aquí.
+          </span>
+        )}
         {isConverting && (
           <span className="inline-flex items-center gap-1.5 text-[#1DB954] font-medium">
             <Disc3 size={13} className="animate-spin" />

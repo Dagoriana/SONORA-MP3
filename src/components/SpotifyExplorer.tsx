@@ -12,6 +12,7 @@ import {
 import {useState} from 'react';
 import type {
   AudioPreset,
+  CaptureSourceMode,
   DownloadQueueItem,
   DynamicsMode,
   LibraryTrack,
@@ -35,6 +36,8 @@ interface SpotifyExplorerProps {
   onChangePreset: (p: AudioPreset) => void;
   dynamicsMode: DynamicsMode;
   onChangeDynamicsMode: (mode: DynamicsMode) => void;
+  captureSourceMode: CaptureSourceMode;
+  onChangeCaptureSourceMode: (mode: CaptureSourceMode) => void;
   organizationMode: OrganizationMode;
   spotifyConnected: boolean;
   isPremium: boolean;
@@ -82,6 +85,8 @@ export function SpotifyExplorer({
   onChangePreset,
   dynamicsMode,
   onChangeDynamicsMode,
+  captureSourceMode,
+  onChangeCaptureSourceMode,
   organizationMode,
   spotifyConnected,
   isPremium,
@@ -237,6 +242,8 @@ export function SpotifyExplorer({
         isPremium={isPremium}
         sdkReady={sdkReady}
         sdkDeviceId={sdkDeviceId}
+        captureSourceMode={captureSourceMode}
+        onChangeCaptureSourceMode={onChangeCaptureSourceMode}
         playerState={playerState}
         loadingState={loadingPlayerState}
         applyingParams={applyingSpotifyParams}
@@ -256,6 +263,8 @@ export function SpotifyExplorer({
         audioPreset={audioPreset}
         onChangePreset={onChangePreset}
         dynamicsMode={dynamicsMode}
+        captureSourceMode={captureSourceMode}
+        onChangeCaptureSourceMode={onChangeCaptureSourceMode}
         organizationMode={organizationMode}
         spotifyConnected={spotifyConnected}
         onTrackConverted={onTrackConverted}

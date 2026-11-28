@@ -1,8 +1,8 @@
 export type OrganizationMode = 'artist-album' | 'artist' | 'album' | 'playlist';
 
-export type OutputFormat = 'mp3' | 'm4a';
+export type OutputFormat = 'mp3' | 'm4a' | 'flac';
 
-export type AudioPreset = 'mp3-320' | 'mp3-v0' | 'm4a-aac-320' | 'm4a-alac';
+export type AudioPreset = 'mp3-320' | 'mp3-v0' | 'm4a-aac-320' | 'm4a-alac' | 'flac-lossless';
 
 export interface SpotifyTrackItem {
   id: string;
@@ -66,6 +66,7 @@ export interface LibraryTrack {
   spotifyUrl: string;
   coverUrl: string;
   hasEmbeddedCover: boolean;
+  hasLyrics?: boolean;
   outputFormat: OutputFormat;
   bitrateLabel: string;
   sampleRateHz: number;
@@ -86,6 +87,8 @@ export type QueueItemStatus =
   | 'error';
 
 export type DynamicsMode = 'original' | 'peak-headroom';
+
+export type CaptureSourceMode = 'sdk' | 'desktop';
 
 export interface SpotifyDeviceItem {
   id: string;
